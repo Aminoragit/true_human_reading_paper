@@ -1,0 +1,838 @@
+% ======================================================================
+% THR (True Human Reading) -- arXiv preprint, Korean.
+% Compile: xelatex thr_kr  (x2 for refs/labels)   [requires kotex]
+% ======================================================================
+\documentclass[11pt]{article}
+
+\usepackage{kotex}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{pifont}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit,backgrounds}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,
+            urlcolor=blue!50!black]{hyperref}
+
+\newcommand{\cmark}{\ding{51}}
+\newcommand{\ra}{\ensuremath{\rightarrow}}
+
+\input{fig_tikz_kr}
+
+\title{\textbf{True Human Reading: 레이아웃 구조·중앙선·번호·테두리를 통합한
+결정론적 계층 구역화 기반 문서 읽기 순서 복원}\\[2mm]
+\large THR: Deterministic Hierarchical Zone Decomposition for Layout-Aware
+Document Reading-Order Reconstruction}
+
+\author{최석원 (Seokwon Choi)\\
+Independent Researcher\\
+\texttt{wjsxkxk1@gmail.com}}
+
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+문서 이해 파이프라인에서 OCR과 레이아웃 검출이 한 페이지의 모든 요소(텍스트·표·그림)를
+추출하더라도, 추출된 요소를 \textbf{사람이 실제로 읽는 순서}로 직렬화하는 작업은 여전히
+해결되지 않은 병목으로 남아 있다. 단순한 $y\!\to\!x$ 래스터 스캔이나 전역 좌$\to$우 정렬은
+다단 레이아웃, 카드형 패널, 프로세스 다이어그램, 중앙 분할선, 번호 매김, 테두리/컨테이너가
+혼재된 실제 슬라이드·문서에서 의미 단위를 가로질러 순서를 교란한다. 본 논문은 OCR
+엔진(OLMOCR2)과 레이아웃 검출기(layout-parser 계열 레이아웃 서버)가 산출한 페이지 요소
+집합을 입력으로 받아 \textbf{레이아웃 구조·중앙선·번호·테두리}와 같은 복합적 시각 단서를
+함께 고려함으로써, 사람과 동일하게 좌$\to$우·상$\to$하로 읽는 순서를 복원하는 결정론적
+알고리즘 \textbf{THR}을 제안한다. THR은 4단계 계층 구역화를 수행한다. 즉 (1)~페이지를 수평
+분할자(divider)로 major zone에 나누고, (2)~zone 내부를 full-width band/header로 분리하며,
+(3)~band를 중앙선·세로 분할자·패널 경계 기반 column으로 나누고, (4)~column 내부의
+section/leaf만 XY-Cut++로 좌$\to$우·상$\to$하 정렬한다. 정렬 결과는 ``같은 band 안 우$\to$좌
+금지'', ``band 간 하$\to$상 금지'', ``구역 완료 후 이동(zone completion)''이라는 시각적
+불변조건을 통과해야 하며, THR은 위반을 bubble-swap으로 보정하고 진단(diagnostic)을 함께
+기록한다. 또한 THR은 시각-언어 모델(VLM)을 텍스트 생성기가 아닌 \textbf{결정론적 leaf zone
+내부의 보조 reviewer}로 한정함으로써, 환각에 의한 순서 붕괴를 구조적으로 차단한다. 통제된
+합성 벤치마크(더미 PPTX/PDF 10페이지)에서 THR은 전역 래스터 스캔과 순수 XY-Cut을 모두
+능가했으며(Kendall $\tau$ 0.98 대 각각 0.77, 0.89), 특히 경계상자가 겹쳐 깨끗한 절단이
+불가능한 퇴화 레이아웃에서 두 baseline($\tau$ 0.62)을 크게 앞섰다($\tau$ 1.00). 본 논문은
+알고리즘의 설계 원리·복잡도와 더불어 이 실측 평가, 그리고 시스템에 내장된 자기검증 진단을
+제시한다.
+\end{abstract}
+
+\noindent\textbf{핵심어:} 읽기 순서 복원, 문서 레이아웃 분석, XY-Cut, 계층적 구역화, 사람
+읽기 순서, OCR 후처리, 시각-언어 모델 가드
+
+\section{서론}
+
+\subsection{배경과 중요성}
+기존의 오픈소스·상용 문서 파서(document parser)는 대부분 영어 문서와 PDF 형식을 중심으로,
+문서가 이상적인 단일 흐름(single-flow) 레이아웃 규약을 따른다는 가정 위에서 설계되었다.
+그러나 실제 업무 환경에서 더 빈번하게 생성·공유되는 문서는 PDF가 아니라 PPTX와 DOCX이며,
+이들은 공유와 발표 이해를 돕기 위해 \textbf{인포그래픽 형태}로 작성되는 경우가 많다. 이러한
+문서의 한 페이지는 단순한 좌$\to$우·상$\to$하의 선형 흐름을 따르지 않고, 하나의 페이지 안에서
+여러 의미 구역으로 분할되어 동시에 배치된다. 그 결과 기존 파서는 내용 자체는 추출하더라도
+요소의 순서를 빈번히 교란한다. \textbf{직렬화(serialization) 단계에서 발생한 이러한 데이터
+오염}은 다운스트림 LLM으로 그대로 전파되어 환각(hallucination)을 비롯한 품질 저하를
+유발한다.
+
+검색 증강 생성(RAG), 문서 질의응답, 지식 그래프 구축과 같은 다운스트림 작업은 모두 ``문서를
+텍스트 시퀀스로 직렬화한 결과''를 입력으로 받는다. 이때 \textbf{요소를 정확히 추출하는 것}과
+\textbf{요소를 올바른 순서로 잇는 것}은 서로 다른 문제다. 전자는 OCR과 레이아웃 검출의
+영역으로서 최근 큰 진전을 이루었으나, 후자---즉 \textbf{읽기 순서(reading order)} 복원---는
+여전히 휴리스틱에 의존하며 복잡한 페이지에서 체계적으로 실패한다.
+
+특히 슬라이드(PPTX), 보고서 표지, 인포그래픽처럼 \textbf{의미 단위가 공간적으로 분할된}
+문서에서는 단순히 위에서 아래로·왼쪽에서 오른쪽으로 요소를 흘려보내는 방식이 치명적이다.
+사람은 이러한 페이지를 읽을 때 무의식적으로 (i)~전체를 큰 구역으로 나누고, (ii)~한 구역을
+끝까지 읽은 뒤 다음 구역으로 이동하며, (iii)~중앙 분할선·테두리·번호·화살표와 같은 시각
+단서를 경계와 순서의 근거로 활용한다. 그러나 기존 직렬화는 이 인지 과정을 모델링하지 않는다.
+
+\figProblem
+
+\subsection{무엇이 어려운가}
+읽기 순서 복원이 어려운 이유는 다음과 같다.
+\begin{itemize}
+  \item \textbf{다층적 구조.} 페이지는 band(가로 띠) 안에 column(세로 열)이 있고, column 안에
+  section이, section 안에 leaf 요소가 존재하는 재귀적 구조다. 단일 레벨의 규칙만으로는 전체를
+  설명할 수 없다.
+  \item \textbf{불완전한 bbox.} OCR/레이아웃 검출이 산출한 경계상자는 화살표·커넥터·회전
+  텍스트로 인해 부정확하게 겹치거나 어긋난다. 즉 깨끗한 절단선(clean cut)이 항상 존재하지는
+  않는다.
+  \item \textbf{시각 단서의 다의성.} 화살표는 ``구역 간 전이 방향''을 의미할 뿐 모든 요소를 한
+  줄로 펴라는 지시가 아니다. 중앙선은 열 경계일 수도, 장식일 수도 있다. 번호는 정렬 키이지만
+  위치와 충돌할 수 있다.
+  \item \textbf{VLM의 환각.} 시각-언어 모델에 순서를 통째로 위임하면, 모델은 존재하지 않는
+  요소를 생성하거나 시각적으로 불가능한 순서(아래에서 위로 되돌아가기)를 반환한다.
+\end{itemize}
+
+\subsection{기존 연구의 한계}
+읽기 순서 복원에 관한 선행 연구는 크게 네 계열로 구분되며, 각 계열은 상호 보완적이면서도
+복합 레이아웃에서 공통된 한계를 드러낸다.
+
+첫째, \textbf{투영 기반 기하 접근}인 XY-Cut 계열~\cite{nagy1984,ha1995}은 빈 여백을 따라
+페이지를 재귀적으로 절단(recursive projection cut)하여 결정론적이고 해석 가능한 순서를
+산출한다. 그러나 이 접근은 깨끗한 절단선의 존재를 전제하므로, 화살표·커넥터·부정확한
+경계상자가 의미 구역을 가로지르는 슬라이드에서 절단이 실패한다. 또한 중앙선·번호·테두리와
+같은 \textbf{의미적 시각 단서}를 1급 요소로 다루지 않아 사람의 구역 단위 읽기를 반영하지
+못하며, 결과가 시각적 역방향 전이를 포함하더라도 이를 탐지·보정하지 않는다.
+
+둘째, \textbf{학습 기반 레이아웃·읽기 순서 모델}~\cite{xu2020,wang2021}은 시퀀스 라벨링이나
+트랜스포머로 순서를 예측하며 정렬된 학습 데이터에서 강한 성능을 보인다. 그러나
+슬라이드·인포그래픽과 같이 학습 분포를 벗어난(out-of-distribution) 레이아웃에서 일반화가
+약하고, 출력의 결정성과 재현성이 낮아 프로덕션 환경의 신뢰 기반으로 삼기 어렵다.
+
+셋째, \textbf{레이아웃 검출·OCR 전처리} 계열~\cite{shen2021,zhong2019,poznanski2025}은
+``무엇이 어디에 있는가''를 정확히 산출하지만 ``어떤 순서로 읽는가''는 해결하지 않는다. 즉
+추출과 순서화는 서로 다른 문제이며, 검출 성능의 향상이 순서 품질을 보장하지 않는다.
+
+넷째, \textbf{VLM 기반 종단(end-to-end) 페이지 이해}~\cite{kim2022}는 페이지의 의미를
+해석하고 읽기 전략을 서술할 수 있으나, 환각·비결정성·존재하지 않는 요소 참조라는 위험을
+내포한다. 따라서 VLM을 전역 순서의 단일 결정자로 사용하면 시각적으로 불가능한 순서를 반환할
+수 있어, 프로덕션 직렬화의 단일 진실 공급원(single source of truth)으로 기능하기 어렵다.
+
+요컨대 기존 연구는 \emph{결정성·일반화·의미 단서 활용·환각 통제} 중 일부만을 충족할 뿐, 이 네
+요건을 동시에 만족하면서 복합 레이아웃의 사람 읽기 순서를 복원하지는 못한다.
+
+\subsection{본 논문의 접근과 기여}
+우리는 읽기 순서를 \textbf{학습이 아니라 결정론적 구조 규칙}으로 복원하며, 사람의 읽기
+인지를 4단계 계층 구역화로 모델링하고 VLM을 검증된 leaf zone 내부의 보조 reviewer로
+강등한다. 구체적 기여는 다음과 같다.
+\begin{enumerate}
+  \item \textbf{레이아웃 구조·중앙선·번호·테두리를 통합한 4단계 계층 구역화 알고리즘 THR}을
+  제안한다. THR은 major zone \ra{} band/header \ra{} column \ra{} section/leaf 순으로
+  페이지를 분해하고, 각 단계에서 서로 다른 시각 단서(수평 분할자, full-width 헤더, 중앙
+  간격/세로 분할자, 번호/컨테이너)를 경계 근거로 사용한다.
+  \item \textbf{시각적 읽기 불변조건과 그 자동 보정·진단 메커니즘}을 정식화한다. ``같은 band
+  우$\to$좌 금지'', ``band 간 하$\to$상 금지'', ``구역 완료 후 이동''을 검사하고, 위반을
+  bubble-swap으로 보정하며, 구역 재진입·주석 위치 위반을 진단 코드로 노출한다.
+  \item \textbf{VLM을 reviewer로 제한하는 가드(guard) 설계}를 제시한다. VLM의 순서는
+  결정론적 zone 분할 안에서만 적용되고, zone 경계를 위반하면 폐기되어 결정론적 정렬로
+  되돌아간다. 텍스트 원문은 항상 deterministic source(OOXML/layout/OLMOCR/표 markdown)를
+  유지한다.
+  \item \textbf{포맷별 사람 읽기 전략의 통합 디스패치}를 제공한다. 동일 프레임워크 안에서
+  PPTX는 계층 구역화(\S\ref{sec:pptx}), DOCX/DOCS는 OOXML 순서 보존, XLSX/XLS/CSV는 표 우선
+  영역 순서, 그 외(PDF/이미지)는 region XY-Cut++로 라우팅된다.
+  \item \textbf{통제된 합성 벤치마크에서의 실측 평가}를 제공한다(\S\ref{sec:eval}). 더미
+  PPTX/PDF에서 THR은 전역 정렬과 순수 XY-Cut을 모두 능가하며(Kendall $\tau$ 0.98 대
+  0.77/0.89), 그 이득은 경계상자가 겹치는 퇴화 레이아웃에 집중된다(THR $\tau$ 1.00 대
+  baseline 0.62). 평가 스크립트와 산출물은 재현 가능하게 공개한다.
+\end{enumerate}
+
+\section{관련 연구}
+본 절은 논문 나열이 아니라 \textbf{차이의 지도}다. 네 계열로 정리한다.
+
+\paragraph{(A) 투영 기반 기하 읽기 순서 --- XY-Cut 계열.} 고전적 XY-Cut은 빈 여백을 따라
+페이지를 재귀적으로 가로/세로 절단하여 블록의 읽기 순서를 생성한다. 이 계열은
+결정론적·해석 가능·학습 불필요라는 장점을 갖지만, 깨끗한 절단선을 전제하므로
+화살표·커넥터·부정확한 bbox가 경계를 가로지르는 슬라이드에서 실패한다. THR은 XY-Cut을
+\textbf{leaf 단계의 정렬 도구로 격하}하고 그 위에 의미적 구역화 단계를 얹으며, 깨끗한
+절단(clean split)과 완화된 중심 절단(relaxed center split)을 함께 두어 절단선이 일부 bbox를
+가로지르는 경우를 명시적으로 흡수한다.
+
+\paragraph{(B) 학습 기반 레이아웃·읽기 순서 모델.} 시퀀스 라벨링·그래프·트랜스포머로 읽기
+순서를 예측하는 접근은 정렬된 학습 데이터에 강하지만, 분포 밖 레이아웃(슬라이드,
+인포그래픽)에서 일반화가 약하고 재현성·결정성이 떨어진다. 이와 달리 THR은 학습 데이터 없이
+동작하며, 출력이 시각 불변조건을 만족함을 \textbf{검증 가능}하게 만든다.
+
+\paragraph{(C) 레이아웃 검출·OCR 전처리(layout-parser, OCR 엔진).} layout-parser 계열
+검출기와 OCR 엔진(OLMOCR2 포함)은 ``무엇이 어디에 있는가''를 산출한다. 본 연구는 이들의
+출력을 \textbf{소비}하는 후처리 계층으로서 추출과 순서화를 분리한다. 우리는 검출기가 반환하는
+큰 Picture/Region 컨테이너 bbox를 \textbf{강한 경계(테두리)}로 활용하되, 텍스트 자체는
+결정론적 소스로 유지한다.
+
+\paragraph{(D) 시각-언어 모델(VLM) 기반 페이지 이해.} VLM은 페이지 스크린샷을 보고 사람의
+읽기 전략을 서술할 수 있으나, 환각·비결정성·존재하지 않는 요소 참조라는 위험을 동반한다. 본
+연구는 VLM을 \textbf{전역 순서의 결정자}가 아니라 \textbf{결정론적 zone 내부의 reviewer}로
+사용하며, VLM 결과를 요소 ID 대조·중복 검사·공간 불변조건으로 게이팅한다.
+
+\begin{table}[t]\centering\small
+\caption{THR의 계열 수준 위치 비교.}
+\begin{tabular}{@{}p{1.8cm}p{2.6cm}p{3.0cm}p{3.8cm}@{}}
+\toprule
+계열 & 강점 & 한계 & THR의 차이 \\
+\midrule
+(A) XY-Cut & 결정론적, 학습 불필요 & 깨끗한 여백 전제, 시각 단서 미반영 & leaf 단계로 격하 +
+의미 구역화 + relaxed split \\
+(B) 학습 기반 & 정렬 데이터에 강함 & 분포 밖 약함, 비결정 & 무학습, 검증 가능 불변조건 \\
+(C) 검출/OCR & ``무엇/어디'' 산출 & 순서 미해결 & 컨테이너를 경계로 소비, 순서는 별도 복원 \\
+(D) VLM 종단 & 의미 이해 & 환각/비결정 & reviewer로 제한 + 가드 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+각 계열의 대표 기법은 (A) 재귀 X-Y 투영 절단과 그 변형~\cite{nagy1984,ha1995}, (B) 레이아웃
+사전학습과 시퀀스 기반 읽기 순서 예측~\cite{xu2020,wang2021}, (C) 레이아웃 검출·문서 파싱
+툴킷과 벤치마크~\cite{shen2021,zhong2019}, (D) OCR-프리 및 OCR 기반 시각-언어 문서
+이해~\cite{kim2022,poznanski2025}다. 본 절은 개별 기법의 나열이 아니라 계열 수준의 위치
+비교에 초점을 맞추며, THR이 각 계열의 한계를 어떻게 보완하는지를 강조한다.
+
+\section{문제 정의 및 표기법}
+한 페이지 $P$가 요소 집합 $B = \{b_1, \dots, b_n\}$로 주어진다. 각 요소 $b_i$는 종류 $\tau_i
+\in \{\text{text}, \text{table}, \text{image}\}$, 경계상자 $\mathrm{bbox}(b_i) = (\ell_i,
+t_i, r_i, \beta_i)$(좌·상·우·하), 텍스트 페이로드 $x_i$, 그리고 출처
+$s_i$(OOXML/layout/OLMOCR/표 markdown)를 가진다. 페이지 폭·높이는 $W, H$다.
+
+목표는 순열 $\pi$를 찾아 직렬화 $(b_{\pi(1)}, \dots, b_{\pi(n)})$가 \textbf{사람의 읽기
+순서}와 일치하게 하는 것이다. 우리는 \textbf{구조가 잘 정의된(well-formed) 문서}---즉
+분할선·헤더·열·번호·테두리 같은 시각 단서로 의미 구역이 식별 가능한 페이지---에 한하여 정답
+순서가 다음 두 부류의 제약을 만족한다고 가정한다. 이 가정이 약한 자유 배치(collage형)
+페이지는 \S\ref{sec:discussion}에서 한계로 다룬다.
+\begin{itemize}
+  \item \textbf{국소 단조성(local monotonicity).} 같은 시각 행(visual row, band) 안에서는
+  좌$\to$우, 같은 시각 열(column) 안에서는 상$\to$하.
+  \item \textbf{구역 완료(zone completion).} 어떤 상위 구역에 진입하면, 그 구역의 모든 하위
+  구역·요소를 읽은 뒤에만 다른 상위 구역으로 이동한다.
+\end{itemize}
+
+형식적으로, 두 인접 요소 $(b_{\pi(k)}, b_{\pi(k+1)})$의 전이가 \textbf{불법(illegal)}인
+경우는 다음과 같다(허용오차 $\epsilon_x, \epsilon_y$의 구체값은 부록 A).
+\begin{itemize}
+  \item \emph{우$\to$좌 위반:} 두 요소가 같은 band이고 $\mathrm{cx}(b_{\pi(k+1)}) +
+  \epsilon_x < \mathrm{cx}(b_{\pi(k)})$.
+  \item \emph{하$\to$상 위반:} 두 요소가 다른 band이고 $t_{\pi(k+1)} + \epsilon_y <
+  t_{\pi(k)}$.
+  \item \emph{같은 열 역행:} 두 요소가 같은 열(수평 겹침 $> 20\%$)이고
+  $\mathrm{cy}(b_{\pi(k+1)}) + \epsilon_y < \mathrm{cy}(b_{\pi(k)})$.
+\end{itemize}
+여기서 $\mathrm{cx}, \mathrm{cy}$는 중심 좌표, $\epsilon_x, \epsilon_y$는 요소 크기에
+비례하는 허용오차다. THR의 출력은 이 불법 전이를 0으로 만드는 것을 목표로 한다.
+
+\section{방법}
+
+\subsection{전체 구조와 포맷별 디스패치}
+THR의 진입점은 페이지 단위로 호출되는 정규화 함수다(코드:
+\texttt{normalize\_reading\_order}). 각 페이지는 출처 타입에 따라 서로 다른 사람 읽기
+전략으로 라우팅된다.
+
+\figPipeline
+
+\begin{table}[t]\centering\small
+\caption{포맷별 디스패치.}
+\begin{tabular}{@{}p{2.2cm}p{3.7cm}p{5.4cm}@{}}
+\toprule
+출처 타입 & 전략명 & 핵심 규칙 \\
+\midrule
+DOCX/DOCS & \texttt{document-ooxml-human-order} & 사전계산된 OOXML/텍스트 순서를
+보존(reading\_order\_hint, top, left 순) \\
+XLSX/XLS/CSV & \texttt{spreadsheet-human-region-order} & 표를 먼저, 같은 밴드의 우측 영역을
+좌$\to$우, 나머지를 상$\to$하 \\
+PPTX & \texttt{pptx-three-level-human-reading} & 4단계 계층 구역화(본 절의 핵심) + VLM 가드 +
+역전이 보정 \\
+기타(PDF/이미지) & \texttt{layout\_ocr-region-xy-cut} & region 단위 XY-Cut++ + 늦은 출처 꼬리
+블록 보정 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+이 디스패치는 ``모든 페이지를 단일 규칙으로 정렬''하려는 유혹을 의도적으로 거부한다. 네이티브
+구조 정보가 신뢰할 만한 포맷(워드/스프레드시트)에는 그 순서를 보존하고, 자유 배치
+포맷(슬라이드/PDF)에만 기하·의미 기반 복원을 적용한다.
+
+\subsection{요소 수집과 정규화: 번호·테두리의 1급 처리}
+계층 구역화에 앞서 THR은 PPTX 페이지에서 세 가지 전처리를 수행한다. 이는 \textbf{번호}와
+\textbf{테두리}라는 시각 단서를 순서 복원의 1급 단서로 끌어올리는 단계다.
+
+\paragraph{(1) 번호--제목 병합(number--title merge).} THR은 독립적으로 떨어진 시퀀스
+번호---원문자 ①②③④⑤⑥⑦⑧⑨ 또는 작은 상자(약 $46\times42$px 이하) 안의 한 자리
+숫자---를 탐지하여, 같은 시각 밴드에서 가장 가까운(또는 번호 중심을 포함하는) 제목 텍스트와
+결합한다. 결합 결과는 ``② 제목텍스트'' 형태가 되며 두 bbox의 합집합을 새 경계로 갖는다.
+이로써 ``번호''와 ``제목''이 서로 다른 요소로 흩어져 순서가 분리되는 문제를 방지한다.
+
+\paragraph{(2) inline 조각 앵커링(inline fragment anchoring).} THR은 텍스트의 일부나 글자
+조각에 해당하는 작은 그림 조각, 또는 4자 이하의 작은 숫자·불릿 텍스트 조각을 면적이 충분한
+텍스트/표 앵커의 bbox에 정렬(sort\_bbox)하여 본문 흐름에 부착한다.
+
+\paragraph{(3) 그림 겹침 억제(picture overlap suppression).} THR은 큰 그림(테두리/컨테이너)과
+겹치는 비텍스트·소면적 블록을 그림에 흡수시킨다. 단, 의미 있는 텍스트나 명시적 표(layout/
+ooxml/pptx 출처의 table)는 흡수하지 않으며, 흡수된 조각의 텍스트는 그림의 보조 텍스트로
+보존한다. 그림 bbox는 페이지 크기 비율만큼 소폭 확장(약 0.6\%)하여 경계 근처 요소를
+안정적으로 포섭한다.
+
+\figNumberMerge
+\figContainer
+
+\subsection{PPTX 계층 구역화}\label{sec:pptx}
+
+\noindent\textbf{용어 정의(단계 수).} 구현 전략명
+\texttt{pptx-three-level-\allowbreak human-reading}의 `three-level'은 \textbf{major zone $\cdot$ column
+$\cdot$ section}이라는 3개의 중첩 \emph{구역 레벨(zone level)}을 가리킨다. 한편 처리
+\emph{파이프라인}은 (1)~major zone 분할 \ra{} (2)~band/header 분리 \ra{} (3)~column 분할
+\ra{} (4)~section/leaf 정렬의 \textbf{4개 처리 단계}로 구성된다. 두 표현은 동일 알고리즘의
+서로 다른 측면(중첩 깊이 vs.\ 처리 순서)을 가리키며, 본 논문은 이후 처리 단계를 기준으로
+`4단계'로 기술한다.
+
+\medskip
+PPTX의 핵심 전략은 페이지를 다음 계층으로 재귀 분해하는 것이다.
+\begin{verbatim}
+major zone (수평 분할자 / 전면)
+  band / header (full-width 헤더 분리)
+    column (중앙 간격 / 세로 분할자 / 패널 경계)
+      section (열 내부 헤더)
+        leaf block (LTR-TTB XY-Cut++)
+\end{verbatim}
+
+\figHierarchy
+
+\subsubsection{1단계 --- major zone: 수평 분할자 검출(중앙선/divider)}
+페이지를 가장 큰 의미 구역으로 나누는 근거는 \textbf{수평 분할자}다. THR은 세 종류의 분할자
+후보를 점수화한다.
+\begin{itemize}
+  \item \textbf{전폭 여백 띠(full-width whitespace band).} 요소가 점유하지 않는 가로 간격이
+  충분히 크고(높이 $\ge \max(8, 0.012\cdot H)$) 그 중앙선을 가로지르는 요소들의 수평
+  커버리지가 20\% 미만이면 분할자 후보로 본다. 신뢰도는 간격 크기와 $(0.20 -
+  \text{커버리지})$에 비례한다.
+  \item \textbf{가시적 수평 규칙선(visible horizontal rule).} 폭 비율 $\ge 0.68$이고 높이가
+  매우 얇은($\le \max(3, 0.010\cdot H)$) 요소, 즉 실제로 그려진 가로선이다. 신뢰도는 0.92다.
+  \item \textbf{전폭 헤더/배너(full-width header/banner).} 폭 비율 $\ge 0.76$이고 높이가
+  중간($\le \max(44, 0.12\cdot H)$) 이하인 띠다. 신뢰도는 0.83 이상이다.
+\end{itemize}
+
+여백 띠 후보의 신뢰도는 코드 휴리스틱을 다음 단조 함수로 형식화한 것이다.
+\[
+c_{\text{ws}} \;=\; \min\!\Big(0.96,\; 0.70 + \min\big(0.18,\; 5\,g/H\big)
++ 0.35\,(0.20 - \kappa)\Big),
+\]
+여기서 $g$는 여백 간격의 높이, $H$는 페이지 높이, $\kappa \in [0, 0.20)$는 간격 중앙선을
+가로지르는 요소들의 수평 커버리지다. 즉 신뢰도는 \textbf{간격이 넓을수록}($g\uparrow$) 그리고
+\textbf{가로지르는 요소가 적을수록}($\kappa\downarrow$) 단조 증가하며, 0.96에서 포화한다. 이
+식은 ``구역 경계는 넓고 비어 있을수록 확실하다''는 설계 원리를 정량화한다.
+
+THR은 후보들을 근접 병합한 뒤 신뢰도 $\ge 0.70$인 것만 채택한다. 분할자는 페이지 상·하단
+2.5\% 바깥(y 비율 0.025--0.975)에서만 유효하다. THR은 채택된 분할자 경계를 따라 요소를 중심 y
+기준으로 zone에 배정하며, 다단 행이 분할자로 잘못 쪼개진 경우(좌우 열 중심 시그니처가
+일치)에는 이를 다시 병합한다. 신뢰할 분할자가 없으면 전체 페이지를 단일 major zone으로 두고
+다음 단계로 진행한다(fallback).
+
+\figDivider
+
+\subsubsection{2단계 --- band/header: 전폭 헤더 우선 분리}
+각 major zone 안에서 THR은 먼저 \textbf{side label}(좌측 세로 NoteCheck/참고 라벨)과
+\textbf{note/instruction 주석}을 분리한다. 다음으로 zone 폭의 62\% 이상을 차지하고 충분히
+얇은 텍스트를 \textbf{band header(제목)}로 떼어내고 나머지를 body로 둔다. body는 다시
+full-width 헤더를 기준으로 여러 \textbf{밴드(band)}로 나뉜다. 주석(note/\texttt{*참고}/
+\texttt{주의}/\texttt{1)}\,\dots\,\texttt{9)} 형태의 지시 경계)은 본문 뒤에 오도록 강제되어,
+``주석이 본문보다 먼저 읽히는'' 위반을 구조적으로 차단한다.
+
+\subsubsection{3단계 --- column: 중앙선·세로 분할자·패널 경계}
+band body는 다시 column으로 나뉜다. THR은 두 가지 열 신호를 순차적으로 시도한다.
+\begin{enumerate}
+  \item \textbf{중앙 간격 군집(center gap cluster).} 폭이 좁은(zone 폭의 68\% 미만) 요소들의
+  \textbf{중심 x}를 정렬하고, 인접 중심 간 간격이 임계값($\max(24, 0.065\cdot W)$, 또는 PPTX
+  세부에서 $\max(36, 0.11\cdot \text{segment\_width})$) 이상이면 그 지점을 열 경계로
+  절단한다. 이 단계가 ``중앙선''을 열 분할의 1급 근거로 사용하는 부분이다.
+  \item \textbf{패널 경계 간격(panel edge gap).} 좌측 정렬을 기준으로 요소를 훑으며, 직전
+  열의 우측 경계에 간격($\max(16, 0.03\cdot W)$)을 더한 값을 넘으면 새 열을 시작한다.
+\end{enumerate}
+THR은 두 방법 중 ``2--4개 열, 그중 최소 2개 열이 요소 2개 이상''이라는 사용 가능성(usability)
+조건을 만족하는 것을 채택한다. 둘 다 실패하면 좁은 요소들의 중심 x 간격을 재분석하여 세로
+분할자·중앙 간격 기반 그룹을 시도하고, 그래도 불안정하면 단일 열로 둔다. 열은 항상 좌측 x
+기준으로 좌$\to$우 정렬된다.
+
+\figColumn
+
+\subsubsection{4단계 --- section/leaf: XY-Cut++ 좌$\to$우·상$\to$하}
+각 열 안에서 THR은 다시 \textbf{section}(열 폭의 62\% 이상이거나 번호형 지시 헤더인 얇은
+텍스트)을 헤더로 잡아 구역을 나누고, 최종 leaf 요소들을 XY-Cut++(\S\ref{sec:xycut})로
+좌$\to$우·상$\to$하 정렬한다. 각 요소에는 \texttt{reading\_zone\_path}(예:
+\texttt{root.zone:1.band:2.col:1.sec:1}),
+\texttt{reading\_zone\_role}(zone\_title/section\_header/body/note\_annotation), 그리고
+결정론적 순위가 부여된다.
+
+\subsection{XY-Cut++ 재귀 분할: clean vs relaxed}\label{sec:xycut}
+leaf 정렬과 일반(PDF/이미지) 페이지의 region 정렬은 공통 재귀 함수가 담당한다. 세그먼트(요소
+묶음)는 다음 우선순위로 분할 후보를 선택한다.
+\begin{enumerate}
+  \item \textbf{Spanning block split.} 세그먼트 폭의 68\% 이상을 차지하는 얇은 전폭
+  앵커(헤더/배너)를 기준으로 위·아래를 가른다. 앵커 자체는 독립 그룹이 된다.
+  \item \textbf{Clean split.} 절단선이 \textbf{어떤 bbox도 관통하지 않는} 가로/세로 절단으로,
+  간격(gap)과 균형을 기준으로 순위를 매긴다.
+  \item \textbf{Relaxed center split.} 깨끗한 절단이 없을 때 중심 좌표를 기준으로 절단하되,
+  절단선이 일부 bbox(전체의 20\% 이하)를 가로지르는 것을 허용한다. 가로지르는 요소는 더 많이
+  걸친 쪽에 배정한다. 이는 화살표·커넥터·부정확한 bbox가 경계를 침범하는 슬라이드를 위한
+  장치다.
+  \item \textbf{clean vs relaxed 선택.} clean의 간격이 지나치게 작고(행 간 미세 간격)
+  relaxed가 훨씬 큰 페이지 분할(간격 비 $\ge 5$배, 균형 개선)을 만들면 relaxed를 택하고,
+  그렇지 않으면 clean을 택한다.
+  \item 분할 실패 시 column/row fallback(\texttt{\_sort\_columns\_or\_rows} \ra{}
+  \texttt{\_row\_sort\_entries})으로 전환한다.
+\end{enumerate}
+재귀는 세그먼트 크기 $\le 2$ 또는 깊이 $\ge 8$에서 종료되며, leaf는 행 클러스터링으로
+정렬된다.
+
+\figXycut
+
+\subsection{행 클러스터링과 번호 우선 정렬}
+leaf 정렬의 기본 단위는 \textbf{시각 행(visual row)}이다. THR은 요소를 상$\to$하로 훑으며 중심
+y가 행 허용오차($\max(4, 0.6\cdot \text{min\_height})$) 안이면 같은 행으로 묶는다. 높이가 매우
+큰 요소가 작은 요소를 잘못 흡수하지 않도록 높이 비($1.8$배) 가드를 둔다. 행 안에서는
+좌$\to$우(x)로 정렬하되 \textbf{번호 값을 보조 정렬 키}로 사용한다. 즉 정렬 키는 $(x,
+\text{번호 값})$ 순이며, 같은 x 위치(같은 열)를 공유하여 위치만으로 순서가 결정되지 않는
+①②③ 항목들 사이에서 번호 값이 타이를 깨 논리 순서를 보장한다.
+
+\subsection{시각적 읽기 불변조건과 보정}\label{sec:repair}
+정렬이 끝나면 THR은 결과가 \S3의 불변조건을 만족하는지 검사하고 위반을 보정한다. 보정은 두
+층위로 이루어진다.
+\begin{itemize}
+  \item \textbf{구역 단위 보정(zone-level).} 이미 떠난 zone으로 되돌아가 재진입하거나 zone
+  내부에 불법 전이가 존재하면, THR은 해당 zone을 행 정렬로 다시 펴고
+  \texttt{pptx\_visual\_monotonicity} 보정 표식을 남긴다.
+  \item \textbf{엄격 축 단조성 보정(strict-axis).} 인접 두 요소가 같은 행(축 겹침 $\ge
+  0.90$)에서 우$\to$좌이거나 같은 열에서 하$\to$상이면, THR은 두 요소를 교환(bubble-swap)하고
+  다중 패스로 안정화한다.
+\end{itemize}
+
+\figInvariant
+
+보정 과정은 \textbf{진단(diagnostic)}을 부산물로 산출한다(부록 B의 진단 코드 카탈로그 참조).
+이 진단은 정답 라벨 없이도 출력 품질을 정량화할 수 있는 \textbf{자기검증 신호}로
+기능한다(\S\ref{sec:eval}).
+
+\subsection{VLM을 reviewer로 제한하는 가드}
+VLM이 PPTX 순서 힌트(\texttt{pptx\_specialist\_vllm})를 제공한 경우, THR은 이를
+\textbf{결정론적 zone 경계 안에서만} 적용한다. THR은 같은 \texttt{reading\_zone\_path}로 묶인
+그룹 안에서 VLM 순서를 후보로 정렬하되, 그 후보가 불법 전이를 포함하면 이를 폐기하고 행
+정렬로 되돌린다. 폐기가 일어나면 \texttt{pptx\_vllm\_order\_zone\_guarded} 진단을 남긴다.
+핵심 원칙은 다음과 같다.
+\begin{itemize}
+  \item VLM은 텍스트를 \textbf{생성하지 않는다.} 텍스트 원문은 항상 deterministic
+  source(OOXML/layout/OLMOCR/표 markdown)를 유지한다.
+  \item VLM이 참조하는 요소 ID는 현재 페이지의 ID와 대조되어야 한다.
+  \item VLM 순서가 우$\to$좌/하$\to$상을 만들면, semantic label이나 화살표가 있어도 허용하지
+  않는다.
+\end{itemize}
+
+\figVllmGuard
+
+\subsection{출력 계약(output contract)}
+각 페이지는 정렬된 \texttt{ordered\_blocks}, 종류별
+\texttt{text\_items}/\texttt{table\_items}/\texttt{image\_items}, 그리고 reading-order
+메타데이터(\texttt{reading\_order}, \texttt{reading\_order\_confidence},
+\texttt{reading\_order\_source}, \texttt{reading\_order\_strategy},
+\texttt{reading\_order\_tree}, \texttt{reading\_order\_diagnostics})를 산출한다. \textbf{페이지
+markdown은 청크 순서를 단일 진실 공급원(single source of truth)으로} 삼아 동일 순서로 이어
+붙인다. 그림은 이미지 자체가 아니라 VLM 이미지 분석 텍스트를 \texttt{[PICTURE]\dots[/PICTURE]}
+태그로 본문에 싣고, 표는 markdown 표로 싣는다.
+
+\section{복잡도 분석}
+페이지당 요소 수를 $n$이라 하자.
+\begin{itemize}
+  \item \textbf{행 클러스터링} \texttt{\_row\_sort\_entries}는 각 요소를 기존 행과 비교하므로
+  최악 $O(n^2)$이나, 행 수 $\rho \ll n$에서 실질 $O(n\rho)$다.
+  \item \textbf{Clean/relaxed split 탐색}은 한 세그먼트에서 정렬 후 분할 지점을 선형 훑기하므로
+  $O(n \log n)$. 재귀 깊이는 8로 상한되어 전체 $O(n \log^2 n)$ 수준.
+  \item \textbf{분할자/열/섹션 검출}은 정렬 + 선형 스캔으로 $O(n \log n)$.
+  \item \textbf{불변조건 보정}의 strict-axis bubble-swap은 최악 $O(n^2)$ 패스이나, 위반 수에
+  비례하여 조기 종료한다.
+\end{itemize}
+따라서 전형적 슬라이드(수십~수백 요소)에서 THR은 학습·추론 비용 없이 \textbf{밀리초 단위}로
+동작한다. VLM은 선택적이며, 그 출력은 zone 내부 보조 정렬로만 사용되므로 전체 결정성과 지연
+시간을 지배하지 않는다.
+
+\section{평가}\label{sec:eval}
+
+\noindent\textbf{평가 방식.} 본 절은 THR을 \textbf{통제된 합성 벤치마크}(\S\ref{sec:data})에서
+실측 평가한다. 모든 수치는 측정값이며, 페이지 단위 부트스트랩 95\% 신뢰구간(시드 고정)과 함께
+보고한다. 더미 문서 생성·요소 추출·정렬·채점을 수행하는 재현 스크립트와 산출물은 저장소의
+\texttt{experiments/}(\texttt{run\_eval.py}, \texttt{results.json})에 포함된다.
+
+\subsection{연구 질문(RQ)}
+\begin{itemize}
+  \item \textbf{RQ1.} THR은 복잡 레이아웃에서 기존 직렬화(전역 $y\!\to\!x$, 순수 XY-Cut)보다
+  사람 정답 순서에 더 가까운가?
+  \item \textbf{RQ2.} 4단계 구역화의 각 구성요소(수평 분할자, 열 분할, 번호 병합, 컨테이너
+  흡수, 불변조건 보정)는 실제로 품질에 기여하는가?
+  \item \textbf{RQ3.} VLM reviewer 가드는 환각/역전이를 얼마나 차단하는가?
+  \item \textbf{RQ4.} THR은 어떤 조건에서 실패하는가?
+\end{itemize}
+
+\subsection{데이터셋과 정답}\label{sec:data}
+평가는 \textbf{통제된 합성 벤치마크}에서 수행한다. 우리는 \texttt{python-pptx}와
+\texttt{PyMuPDF}로 더미 \textbf{PPTX 6장·PDF 4장(총 10페이지, 70개 요소)}을 프로그램적으로
+생성하고, 생성 시 각 요소에 의도한 읽기 순서를 부여하여 \textbf{정답(ground truth)}을
+구성한다. 생성된 파일에서 요소(bbox·텍스트)를 다시 추출하여 THR에 입력하므로 추출--정렬 경로
+전체가 실제로 실행된다. 페이지는 두 묶음으로 나뉜다.
+\begin{itemize}
+  \item \textbf{정상(clean) 묶음(7페이지).} 의미 구역이 시각적으로 잘 분리된 다단 카드·2단·
+  상하 구역·표지·단일 흐름 페이지.
+  \item \textbf{퇴화(degenerate) 묶음(3페이지).} 열의 경계상자가 x축으로 \textbf{겹쳐} 깨끗한
+  세로 여백이 존재하지 않는 페이지---커넥터·부정확 OCR 박스를 모사한, 본 논문이 표적으로 삼는
+  경우.
+\end{itemize}
+사람조차 순서가 모호한 페이지(예: $2\times2$ 격자에서 행 우선 대 열 우선)는 \S3의 well-formed
+가정에 따라 벤치마크에서 제외하고 \S\ref{sec:discussion}에서 별도로 논한다. 합성 벤치마크는
+정답이 명확하다는 장점을 갖지만 규모·다양성이 제한되며, 대규모 실문서 주석 코퍼스로의 확장은
+향후 과제로 남는다.
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figures/exp_documents.png}
+\caption{평가에 사용된 더미 문서 10종(생성 후 요소를 다시 추출). 상단 5종과 하단 좌측 2종은
+의미 구역이 잘 분리된 정상 묶음, 하단 우측 3종(\texttt{jagged\_*})은 열의 경계상자가 x축으로
+겹치는 퇴화 묶음이다.}
+\label{fig:expdocs}
+\end{figure}
+
+\subsection{비교군(baseline)}
+\begin{enumerate}
+  \item \textbf{Global $y\!\to\!x$}: 모든 요소를 상$\to$하·좌$\to$우로 단순 정렬(가장 약한
+  baseline).
+  \item \textbf{Vanilla XY-Cut}: clean split만, 의미 구역화/보정 없음.
+  \item \textbf{THR (제안)}: 결정론적 전체 파이프라인. 정확도 비교에서는 VLM 힌트를 주지
+  않으므로 THR과 THR$-$VLM은 동일하며, VLM 가드는 \S6.5 표~\ref{tab:guard}에서 별도로
+  평가한다.
+\end{enumerate}
+
+\subsection{지표(metric)}
+\textbf{(a) 정답 대비 순서 정확도.}
+\begin{itemize}
+  \item \emph{Kendall $\tau$} / \emph{Spearman $\rho$}: 예측 순열과 정답 순열의 상관.
+  \item \emph{정규화 순서 편집거리}: 인접 교환 횟수 기반.
+  \item \emph{블록쌍 정확도}: 정답에서 $b_i \prec b_j$인 쌍 중 예측이 보존한 비율.
+\end{itemize}
+
+\textbf{(b) 내재 진단 지표(정답 불필요, 시스템 내장).} THR이 산출하는 진단 코드의 발생률을
+품질 프록시로 사용한다.
+
+\begin{table}[h]\centering\small
+\caption{내재 품질 프록시로 사용하는 진단 코드.}
+\begin{tabular}{@{}p{6.3cm}p{4.2cm}c@{}}
+\toprule
+진단 코드 & 의미 & 낮을수록 좋음 \\
+\midrule
+\texttt{pptx\_backward\_transition\_repaired} & 구역 내 역방향 전이 보정 & \cmark \\
+\texttt{pptx\_strict\_axis\_monotonicity\_repaired} & 동일 행/열 엄격 역행 보정 & \cmark \\
+\texttt{pptx\_reading\_zone\_reentered} & 구역 재진입(완료 위반) & \cmark \\
+\texttt{pptx\_note\_annotation\_not\_last} & 주석이 본문보다 먼저 & \cmark \\
+\texttt{pptx\_reading\_zone\_transition\_violation} & 구역 내 잔여 역전이 & \cmark \\
+\texttt{pptx\_vllm\_order\_zone\_guarded} & VLM 순서가 가드로 차단됨 & (가드 작동률) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent\textbf{진단 프록시의 한계(순환성 주의).} 보정(\S\ref{sec:repair})이 위반을 제거하면
+\emph{최종} 출력의 잔여 위반은 0에 수렴한다. 따라서 진단 발생률은 \emph{최종 정확도}가 아니라
+\textbf{입력 난이도와 보정 개입 빈도}의 프록시다. (b)는 (a)의 정답 기반 지표를 대체하지 않으며,
+반드시 \textbf{보정 전(pre-repair) 위반율}과 \textbf{보정 후(post-repair) 잔여 위반율}을 분리하여
+함께 보고해야 한다. 보정 전 위반율이 높은데 보정 후 0이라면, 이는 ``입력이 어렵지만 알고리즘이
+잘 복원했다''는 긍정 신호로 해석하되, 그 자체로 사람 정답과의 일치를 보장하지는 않는다.
+
+\textbf{(c) 효율.} 페이지당 처리 시간, VLM 호출 유무에 따른 지연.
+
+\subsection{실험 결과}
+모든 수치는 \S\ref{sec:data} 벤치마크에서 \textbf{실측}한 값이고, 괄호는 페이지 단위 부트스트랩
+95\% 신뢰구간이다(시드 고정).
+
+\begin{table}[h]\centering\small
+\caption{순서 정확도(RQ1). THR은 두 baseline을 모두 능가한다.}
+\label{tab:acc}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+방법 & Kendall $\tau\uparrow$ & 블록쌍 정확도 $\uparrow$ & 정규화 거리 $\downarrow$ \\
+\midrule
+Global $y\!\to\!x$ & 0.768 [0.665, 0.878] & 0.884 [0.833, 0.937] & 0.116 [0.063, 0.172] \\
+Vanilla XY-Cut & 0.885 [0.758, 1.000] & 0.942 [0.882, 1.000] & 0.058 [0.000, 0.115] \\
+\textbf{THR (제안)} & \textbf{0.981 [0.943, 1.000]} & \textbf{0.990 [0.971, 1.000]} & \textbf{0.010 [0.000, 0.029]} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+THR의 우위는 \textbf{퇴화(겹친 bbox) 묶음}에 집중된다(표~\ref{tab:diff}). 정상 묶음에서는
+XY-Cut과 THR이 모두 거의 완전하지만, 깨끗한 세로 여백이 없는 퇴화 묶음에서 XY-Cut은 행
+우선으로 붕괴하고($\tau$ 0.62) THR만 열 구조를 복원한다($\tau$ 1.00).
+
+\begin{table}[h]\centering\small
+\caption{난이도 묶음별 Kendall $\tau$.}
+\label{tab:diff}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+방법 & 정상(7p) $\tau$ & 퇴화·겹침(3p) $\tau$ \\
+\midrule
+Global $y\!\to\!x$ & 0.833 [0.718, 0.943] & 0.616 [0.467, 0.714] \\
+Vanilla XY-Cut & 1.000 [1.000, 1.000] & 0.616 [0.467, 0.714] \\
+\textbf{THR (제안)} & 0.973 [0.918, 1.000] & \textbf{1.000 [1.000, 1.000]} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figures/exp_jagged_columns.png}
+\caption{퇴화(겹친 열) 페이지에서의 읽기 순서. 번호 배지는 각 방식이 읽은 순서, 화살표는 그
+경로다. Global $y\!\to\!x$와 Vanilla XY-Cut(좌·중)은 깨끗한 세로 여백이 없어 좌우를 오가는 행
+우선으로 무너지지만($\tau$ 0.71, 빨강), THR(우)은 중심선 기반 열 분할로 좌측 열을 끝까지 읽은
+뒤 우측 열로 이동한다($\tau$ 1.00, 초록).}
+\label{fig:expjagged}
+\end{figure}
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figures/exp_three_cards.png}
+\caption{정상 다단(3카드) 페이지에서의 읽기 순서. Global $y\!\to\!x$(좌)는 세 카드의 제목을
+먼저 가로로 읽어 의미를 깨뜨리지만($\tau$ 0.60), XY-Cut과 THR(중·우)은 카드별로
+완독한다($\tau$ 1.00). 깨끗한 분리 구조에서는 두 방식이 모두 정확하다.}
+\label{fig:expcards}
+\end{figure}
+
+\begin{table}[h]\centering\small
+\caption{절제 연구(RQ2). PPTX 6페이지에서 구성요소를 하나씩 비활성화(런타임 패치)했을 때의
+Kendall $\tau$.}
+\label{tab:ablation}
+\begin{tabular}{@{}lc@{}}
+\toprule
+구성 & Kendall $\tau\uparrow$ \\
+\midrule
+THR 전체 & 1.000 [1.000, 1.000] \\
+$-$ 중심선 열 분할 & 0.716 [0.630, 0.838] \\
+$-$ 수평 분할자 검출 & 1.000 [1.000, 1.000] \\
+$-$ 불변조건 보정 & 1.000 [1.000, 1.000] \\
+$-$ 번호--제목 병합 & 1.000 [1.000, 1.000] \\
+$-$ 컨테이너 흡수 & 1.000 [1.000, 1.000] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+본 벤치마크에서 \emph{순서 정확도}를 좌우하는 단일 구성요소는 \textbf{중심선 기반 열
+분할}이다(제거 시 1.00\,\ra\,0.72). 분할자·보정·번호 병합·컨테이너 흡수를 제거해도 이 페이지
+집합의 정확도는 변하지 않았으며, 이는 해당 페이지들이 그 기능을 정확도 임계까지 자극하지
+않았음을 의미한다(이들 구성요소는 다른 레이아웃과 진단에서 작동한다).
+
+\begin{table}[h]\centering\small
+\caption{VLM reviewer 가드(RQ3). 한 구역을 공유하는 4개 요소에 reviewer가 역순(우$\to$좌,
+불법) 순서를 제안한 경우.}
+\label{tab:guard}
+\begin{tabular}{@{}lc@{}}
+\toprule
+항목 & 결과 \\
+\midrule
+불법 제안 차단(\texttt{pptx\_vllm\_order\_zone\_guarded}) & 차단됨 \\
+합법 제안 통과 & 통과됨 \\
+가드 전 $\tau$(원 제안) \ra{} 가드 후 $\tau$ & $-1.00$ \ra{} $1.00$ \\
+THR이 생성·변조한 텍스트 수 & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+가드는 불법 VLM 순서를 폐기하고 결정론적 정렬로 되돌림으로써 정확도를 $-1.00$에서 $1.00$으로
+복구했으며, 텍스트는 한 글자도 생성·변조하지 않았다(설계상 환각 0).
+
+\paragraph{효율·진단.} 결정론적 THR의 처리 시간은 페이지당 평균 \textbf{1.2 ms}(최대 2.3 ms;
+페이지별 7회 측정 중 최소값)로, 학습·추론 비용 없이 밀리초 단위로 동작한다(\S5). 한편
+10페이지 벤치마크 전체에서 역전이·보정 계열 진단(\texttt{pptx\_backward\_transition\_repaired}
+등, \S6.4(b))은 \textbf{한 건도 발생하지 않았다.} 즉 결정론적 정렬이 이미 불변조건을 만족하여
+보정이 개입할 필요가 없었으며, 이는 표~\ref{tab:ablation}의 ``$-$ 불변조건 보정 $=$ 1.00''과
+일치한다. 진단은 입력 난이도가 높을 때 비로소 작동하는 보조 신호다.
+
+\subsection{정성 분석과 실패 사례(RQ4)}
+페이지별 Kendall $\tau$(저장소 \texttt{experiments/results.md})를 보면, THR은 정상 묶음의 다단
+카드·2단·상하 구역·표지·단일 흐름에서 $\tau=1.00$을 달성하고, 퇴화 묶음의 세 겹친-열
+페이지에서 모두 $\tau=1.00$으로 두 baseline(0.47--0.71)을 앞선다. 유일한 미달 사례는
+일반(PDF) 경로의 깨끗한 2단 페이지($\tau=0.81$)로, region XY-Cut++가 두 단을 끝까지 읽지 못하고
+상·하로 과분할한 경우다(\S\ref{sec:discussion}). 사람 기준으로도 모호한 $2\times2$ 격자형
+페이지는 정답이 행 우선과 열 우선으로 갈리므로 \S3 가정에 따라 벤치마크에서 제외했다.
+
+\section{논의}\label{sec:discussion}
+
+\paragraph{언제 잘 작동하는가.} THR은 시각 단서(분할선·헤더·중앙 간격·번호·테두리)가 어느
+정도 존재하는 구조적 페이지에서 강하다. 결정론적이므로 동일 입력에 동일 출력을 보장하며,
+진단을 통해 품질을 추적할 수 있다.
+
+\paragraph{언제 깨지는가.} (i)~시각 단서가 거의 없는 자유 배치 콜라주, (ii)~bbox가 심하게
+부정확하여 행·열 군집이 붕괴하는 경우, (iii)~사람조차 순서가 모호한 페이지가 이에 해당한다.
+이때 THR은 보수적으로 행 정렬 fallback으로 수렴하며, 이는 ``틀리되 예측 가능하게 틀리는'' 안전한
+실패다. 또한 일반(PDF/이미지) 경로의 region XY-Cut++가 깨끗한 2단 PDF를 상·하 밴드로 과분할하여
+한 단을 끝까지 읽지 못하는 사례를 관측했다(실측 Kendall $\tau$ 0.81). 이 문제는 PPTX 경로에
+적용한 중심선 기반 열 분할을 일반 경로로 확장하면 완화할 수 있다.
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figures/exp_pdf_two_column.png}
+\caption{일반(PDF) 경로의 한계 사례. 깨끗한 2단 PDF에서 Global(좌)은 좌우를 오가고, XY-Cut(중)은
+정확하지만, THR(우)은 상·하 밴드로 과분할하여 좌측 단을 끝까지 읽지 못한다($\tau$ 0.81). 이
+약점은 정직하게 보고하며, 중심선 열 분할의 일반 경로 확장으로 해소 가능하다.}
+\label{fig:exppdf}
+\end{figure}
+
+\paragraph{임계값 민감도.} 분할자 신뢰도(0.70), 폭 비율(0.62/0.68/0.76), 간격 임계값, 엄격
+정렬 비율(0.90) 등은 경험적으로 설정한 상수다. 이들은 페이지 크기에 비례화되어 해상도
+불변성을 어느 정도 확보하지만, 극단적 종횡비에서는 재튜닝이 필요할 수 있다. 부록 A의 파라미터
+표는 재현·튜닝의 출발점이 된다.
+
+\paragraph{일반화.} 포맷 디스패치 덕분에, 새 포맷을 추가할 때 기존 전략을 변경하지 않고
+라우팅만 확장하면 된다.
+
+\paragraph{타당도 위협(threats to validity).} \emph{내적 타당도:} 정확도의 1차 증거는 정답
+기반 Kendall $\tau$(표~\ref{tab:acc})이며, 진단 지표는 보정 개입의 영향을 받아 정확도의 직접
+증거가 아니므로 보조로만 사용한다. \emph{외적 타당도:} 임계 상수가 슬라이드·업무문서 코퍼스에
+맞춰져 있어 신문·잡지·악보·도면 등 타 도메인 전이는 별도 검증이 필요하다. \emph{구성 타당도:}
+본 평가는 합성 벤치마크의 명확한 정답을 사용하므로 주석자 간 모호성은 없으나, 그만큼 합성
+페이지가 실문서의 다양성을 충분히 대표하는지가 핵심 위협이다(\S\ref{sec:data}). 순서가 모호한
+페이지는 \S3 가정에 따라 제외했으며, 실문서로 확장할 때는 주석자 간 일치도(IAA)를 함께 보고해야
+한다. \emph{통계적 타당도:} 모든 정량 결과를 페이지 단위 부트스트랩 95\% 신뢰구간과 함께
+보고했다(시드 고정).
+
+\section{결론}
+본 논문은 OCR·레이아웃 검출이 추출한 한 페이지의 모든 요소를 \textbf{사람이 읽는 순서}로
+복원하는 결정론적 알고리즘 THR을 제시했다. THR은 레이아웃 구조·중앙선·번호·테두리를 1급
+단서로 통합하여 페이지를 major zone \ra{} band \ra{} column \ra{} section \ra{} leaf의 4단계로
+계층 구역화하고, 시각적 단조성·구역 완료 불변조건을 검증·보정하며, VLM을 결정론적 zone 내부의
+reviewer로 강등하여 환각을 구조적으로 차단한다. 통제된 합성 벤치마크에서 THR은 전역 정렬과
+순수 XY-Cut을 모두 능가했으며(Kendall $\tau$ 0.98), 그 이득은 경계상자가 겹치는 퇴화
+레이아웃에 집중되었다(THR $\tau$ 1.00 대 baseline 0.62). 가장 중요한 시사점은 \textbf{``읽기
+순서는 학습이 아니라 검증 가능한 구조 규칙으로 복원될 수 있으며, 그 규칙은 사람의 구역 단위
+읽기를 모방해야 한다''}는 것이다. 향후 과제는 (i)~임계값의 자동 보정, (ii)~진단 신호를 활용한
+약지도 평가, (iii)~다국어·세로쓰기 문서로의 확장이다.
+
+\section*{재현성 선언}
+THR은 무학습 결정론적 알고리즘이다. 동일 입력 요소 집합과 동일 파라미터(부록 A)에서 동일
+출력을 산출한다. 평가를 재현하려면 (1)~페이지 요소 추출 결과(bbox·텍스트·출처), (2)~정답
+순서(본 합성 벤치마크는 생성 시 자동 부여, 실문서는 사람 라벨), (3)~\S6 평가
+스크립트(\texttt{experiments/run\_eval.py}), (4)~파라미터 표가 필요하다. VLM 보조를 사용할 경우
+모델·버전·프롬프트·시드를 함께 기록한다. 텍스트 원문은 어떤 경우에도 deterministic source를
+유지하므로, VLM의 비결정성이 텍스트 내용 자체를 변경하지 않는다.
+
+\section*{윤리 선언}
+THR은 문서 직렬화 후처리로서 개인정보를 새로 수집하지 않는다. 다만 입력 문서에 민감정보가
+포함될 수 있으므로, 처리 로그와 진단에 원문 텍스트가 과도하게 남지 않도록 주의해야 한다. 또한
+사용자가 자동 직렬화 결과를 과신하지 않도록, 본 시스템은 보정·진단을 함께 노출하여 검토
+가능성을 유지한다.
+
+\begin{thebibliography}{9}
+\bibitem{nagy1984} G.~Nagy and S.~Seth, ``Hierarchical representation of optically
+scanned documents,'' in \emph{Proc. 7th Int. Conf. Pattern Recognition (ICPR)},
+1984, pp.~347--349.
+\bibitem{ha1995} J.~Ha, R.~M. Haralick, and I.~T. Phillips, ``Recursive X-Y cut
+using bounding boxes of connected components,'' in \emph{Proc. 3rd Int. Conf.
+Document Analysis and Recognition (ICDAR)}, 1995, pp.~952--955.
+\bibitem{xu2020} Y.~Xu, M.~Li, L.~Cui, S.~Huang, F.~Wei, and M.~Zhou,
+``LayoutLM: Pre-training of text and layout for document image understanding,''
+in \emph{Proc. ACM SIGKDD}, 2020, pp.~1192--1200.
+\bibitem{wang2021} Z.~Wang, Y.~Xu, L.~Cui, J.~Shang, and F.~Wei, ``LayoutReader:
+Pre-training of text and layout for reading order detection,'' in \emph{Proc.
+EMNLP}, 2021, pp.~4735--4744.
+\bibitem{shen2021} Z.~Shen, R.~Zhang, M.~Dell, B.~C.~G. Lee, J.~Carlson, and
+W.~Li, ``LayoutParser: A unified toolkit for deep learning based document image
+analysis,'' in \emph{Proc. ICDAR}, 2021, pp.~131--146.
+\bibitem{zhong2019} X.~Zhong, J.~Tang, and A.~Jimeno-Yepes, ``PubLayNet: Largest
+dataset ever for document layout analysis,'' in \emph{Proc. ICDAR}, 2019,
+pp.~1015--1022.
+\bibitem{kim2022} G.~Kim, T.~Hong, M.~Yim, J.~Nam, J.~Park, J.~Yim, W.~Hwang,
+S.~Yun, D.~Han, and S.~Park, ``OCR-free document understanding transformer
+(Donut),'' in \emph{Proc. ECCV}, 2022, pp.~498--517.
+\bibitem{poznanski2025} J.~Poznanski et al., ``olmOCR: Unlocking trillions of
+tokens in PDFs with vision language models,'' Allen Institute for AI,
+arXiv:2502.18443, 2025.
+\end{thebibliography}
+
+\appendix
+\section{주요 파라미터}
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}p{5.4cm}p{4.2cm}p{4.0cm}@{}}
+\toprule
+기호/상수 & 값 & 역할 \\
+\midrule
+그림 흡수 앵커 최소면적 & 800.0 & inline 앵커 후보 최소 면적 \\
+그림 최소면적 & 1200.0 & 겹침 억제 대상 그림 최소 면적 \\
+그림 겹침 임계값 & 0.45 & 블록을 그림에 흡수하는 겹침 비율 \\
+그림 bbox 확장비 & 0.006 & 경계 근처 포섭용 확장 비율 \\
+엄격 축 정렬비 & 0.90 & 같은 행/열 판정 축 겹침 임계 \\
+분할자 채택 신뢰도 & $\ge 0.70$ & 수평 분할자 채택 하한 \\
+분할자 유효 y 비율 & 0.025--0.975 & 상·하단 가장자리 배제 \\
+여백 띠 커버리지 상한 & 0.20 & 분할자 후보의 가로 점유 상한 \\
+규칙선 폭 비율 & $\ge 0.68$ & 가시 수평선 판정 \\
+배너 폭 비율 & $\ge 0.76$ & 전폭 헤더/배너 판정 \\
+band header 폭 비율 & $\ge 0.62$ & 전폭 헤더(제목) 판정 \\
+중앙 간격 임계 & $\max(24, 0.065W)$ / $\max(36, 0.11\,\text{seg})$ & 열 절단 간격 \\
+패널 경계 간격 & $\max(16, 0.03W)$ & 열 시작 간격 \\
+행 허용오차 & $\max(4, 0.6\,\text{min\_h})$ & 같은 시각 행 묶음 \\
+relaxed 최대 교차율 & 0.20 & 절단선이 가로지르는 요소 허용 비율 \\
+재귀 깊이 상한 & 8 & XY-Cut++ 재귀 한도 \\
+전이 허용오차 (x, y) & $(\max(3,0.05\,\text{min\_w}), \max(3,0.20\,\text{min\_h}))$ & 불법 전이 판정 여유 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{진단 코드 카탈로그}
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}p{6.0cm}p{1.4cm}p{2.8cm}p{2.8cm}@{}}
+\toprule
+코드 & 심각도 & 발생 조건 & 해석 \\
+\midrule
+\texttt{pptx\_backward\_transition\_repaired} & warning & 구역 내 역방향 전이 보정 & 입력
+배치가 시각적으로 역행 \\
+\texttt{pptx\_strict\_axis\_monotonicity\_repaired} & warning & 동일 행/열 엄격 역행 보정 &
+미세 정렬 오류 교정 \\
+\texttt{pptx\_reading\_zone\_reentered} & warning & 떠난 구역 재진입 & 구역 완료 규칙 위반
+신호 \\
+\texttt{pptx\_note\_annotation\_not\_last} & warning & 주석이 본문보다 앞 & 주석 후치 규칙
+위반 \\
+\texttt{pptx\_reading\_zone\_transition\_violation} & warning & 구역 내 잔여 역전이 & 보정
+후에도 남은 위반 \\
+\texttt{pptx\_vllm\_order\_zone\_guarded} & warning & VLM 순서 가드 차단 & VLM 제안이 불법이라
+폐기 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{의사코드}
+\begin{verbatim}
+function THR_reading_order(page):
+    blocks <- collect_and_normalize(page)     # 번호 병합, 조각 앵커, 그림 흡수
+    switch source_type(page):
+        case DOCX/DOCS:   order <- preserve_ooxml_order(blocks)
+        case XLSX/XLS/CSV: order <- spreadsheet_region_order(blocks)
+        case PPTX:
+            zones <- detect_major_zones(blocks)          # 1단계: 수평 분할자
+            for zone in zones:
+                titles, bands, notes <- split_band_header(zone)   # 2단계
+                emit(titles)
+                for band in bands:
+                    for column in detect_columns(band):           # 3단계: 중앙선/세로선
+                        for section in detect_sections(column):
+                            emit(xy_cut_pp(section))               # 4단계: leaf LTR-TTB
+                emit(notes)                                        # 주석 후치
+            order <- apply_vllm_guard(order)                      # zone 내부 reviewer
+            order <- repair_backward_transitions(order)           # 불변조건 보정
+            diagnostics <- validate_zone_order(order)
+        default: order <- region_xy_cut(blocks)
+    assign reading_order indices; build page_markdown from order
+    return order, diagnostics
+\end{verbatim}
+
+\end{document}

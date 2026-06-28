@@ -1,0 +1,214 @@
+% ======================================================================
+% TikZ figure macros (Korean labels) for THR paper. Requires kotex (XeLaTeX).
+% Each macro expands to a full figure float with caption + label.
+% ======================================================================
+
+\tikzset{
+  thrbox/.style   ={draw, rounded corners=2pt, align=center, font=\footnotesize,
+                    minimum height=8mm, inner sep=3pt, fill=gray!5},
+  thraccent/.style={draw=teal!70!black, very thick, rounded corners=3pt, align=center,
+                    font=\footnotesize\bfseries, fill=teal!8, inner sep=4pt},
+  thrchip/.style  ={draw=teal!50!black, rounded corners=1pt, align=center,
+                    font=\scriptsize, fill=teal!4, minimum height=5mm, inner sep=2pt},
+  thrnote/.style  ={draw=gray!50, rounded corners=2pt, align=center, font=\scriptsize,
+                    fill=yellow!8, inner sep=2pt},
+  thrflow/.style  ={-{Latex[length=2mm]}, gray!60!black, thick},
+  thrgood/.style  ={-{Latex[length=2mm]}, green!45!black, very thick},
+  thrbad/.style   ={-{Latex[length=2mm]}, red!70!black, very thick},
+}
+
+% ---------------------------------------------------------------- fig01
+\newcommand{\figPipeline}{%
+\begin{figure}[t]\centering
+\begin{tikzpicture}[node distance=6mm and 7mm]
+  \node[thrbox]                         (in)  {입력 문서\\\scriptsize PDF / PPTX / DOCX / XLSX};
+  \node[thrbox, right=of in]            (rd)  {페이지\\렌더링};
+  \node[thrbox, right=of rd]            (ex)  {요소 추출\\+ 정규화\\\scriptsize 텍스트/표/그림 + bbox};
+  \node[thrbox, above=3mm of ex, yshift=2mm] (ocr) {\scriptsize OLMOCR2 (OCR)};
+  \node[thraccent, right=9mm of ex]     (thr) {THR\\읽기순서 복원};
+  \node[thrchip, below=2mm of thr]      (c2)  {(2) 4단계 구역화};
+  \node[thrchip, below=1mm of c2]       (c3)  {(3) 불변조건 보정};
+  \node[thrbox, right=9mm of thr]       (out) {정렬된 블록\\+ 페이지 markdown\\\scriptsize 사람 읽기 순서};
+  \draw[thrflow] (in)--(rd); \draw[thrflow] (rd)--(ex);
+  \draw[thrflow] (ocr)--(ex); \draw[thrflow] (ex)--(thr); \draw[thrflow] (thr)--(out);
+\end{tikzpicture}
+\caption{전체 파이프라인. THR은 OCR(OLMOCR2)과 레이아웃 검출 뒤에 위치하는 후처리
+계층으로, 포맷 디스패치 $\cdot$ 4단계 계층 구역화 $\cdot$ 불변조건 보정 $\cdot$ 진단을
+수행한 뒤 정렬된 블록과 페이지 markdown을 산출한다.}
+\label{fig:pipeline}
+\end{figure}}
+
+% ---------------------------------------------------------------- fig02
+\newcommand{\figProblem}{%
+\begin{figure}[t]\centering
+\begin{tikzpicture}[scale=0.9, every node/.style={font=\scriptsize}]
+  \begin{scope}
+    \foreach \x in {0,1.4,2.8}{\draw[gray!40] (\x,0) rectangle (\x+1.1,2.0);}
+    \node at (1.9,2.4) {(가) 전역 $y\!\to\!x$ 래스터 스캔};
+    \foreach \x/\n in {0/1,1.4/2,2.8/3}{\node[red!70!black] at (\x+0.55,1.7) {\n};}
+    \foreach \x/\n in {0/4,1.4/5,2.8/6}{\node[red!70!black] at (\x+0.55,0.5) {\n};}
+    \draw[thrbad] (0.55,1.7)--(1.95,1.7)--(3.35,1.7);
+    \draw[thrbad] (3.35,1.7)--(0.55,0.5)--(1.95,0.5)--(3.35,0.5);
+  \end{scope}
+  \begin{scope}[xshift=5.2cm]
+    \foreach \x in {0,1.4,2.8}{\draw[gray!40] (\x,0) rectangle (\x+1.1,2.0);}
+    \node at (1.9,2.4) {(나) 사람 읽기 순서 (THR)};
+    \foreach \x/\a/\b in {0/1/2,1.4/3/4,2.8/5/6}{
+      \node[green!45!black] at (\x+0.55,1.7) {\a};
+      \node[green!45!black] at (\x+0.55,0.5) {\b};}
+    \draw[thrgood] (0.55,1.7)--(0.55,0.5); \draw[thrgood] (0.55,0.5)--(1.95,1.7);
+    \draw[thrgood] (1.95,1.7)--(1.95,0.5); \draw[thrgood] (1.95,0.5)--(3.35,1.7);
+    \draw[thrgood] (3.35,1.7)--(3.35,0.5);
+  \end{scope}
+\end{tikzpicture}
+\caption{문제 정의. (가) 전역 $y\!\to\!x$ 래스터 스캔은 세 카드의 제목을 가로로 먼저 읽고
+본문으로 되돌아가 의미를 깨뜨린다. (나) THR은 좌측 카드를 끝까지, 그다음 가운데,
+그다음 우측으로 사람 읽기 순서를 복원한다.}
+\label{fig:problem}
+\end{figure}}
+
+% ---------------------------------------------------------------- fig03
+\newcommand{\figHierarchy}{%
+\begin{figure}[t]\centering
+\begin{tikzpicture}[level distance=8mm, font=\scriptsize,
+  edge from parent/.style={draw,gray!60,-{Latex[length=1.5mm]}},
+  every node/.style={thrbox, font=\scriptsize}]
+  \node {major zone}
+    child {node {band / header}
+      child {node {column}
+        child {node {section}
+          child {node {leaf block\\\scriptsize LTR-TTB XY-Cut++}}}}};
+  \node[thrnote, right=2.2cm, yshift=-1.2cm] at (0,0)
+    {\texttt{reading\_zone\_path}\\ 예: \texttt{root.zone:1.band:2.col:1.sec:1}};
+\end{tikzpicture}
+\caption{4단계 계층 구역 트리. 한 페이지가 major zone $\rightarrow$ band $\rightarrow$
+column $\rightarrow$ section $\rightarrow$ leaf로 재귀 분해되며, 각 노드에
+\texttt{reading\_zone\_path}가 부여된다.}
+\label{fig:hierarchy}
+\end{figure}}
+
+% ---------------------------------------------------------------- fig04
+\newcommand{\figDivider}{%
+\begin{figure}[t]\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \draw[gray!50] (0,0) rectangle (6,4);
+  \fill[teal!10] (0,3.0) rectangle (6,3.4); \node at (3,3.2) {전폭 배너 ($c\!=\!0.83+$)};
+  \draw[teal!60!black, very thick] (0,2.2)--(6,2.2); \node[right] at (4.2,2.4) {가시 규칙선 ($c\!=\!0.92$)};
+  \fill[gray!8] (0,1.0) rectangle (6,1.4); \node at (3,1.2) {여백 띠 ($c_{\mathrm{ws}}$)};
+  \node[gray] at (0.9,3.7) {zone\,1}; \node[gray] at (0.9,1.8) {zone\,2}; \node[gray] at (0.9,0.5) {zone\,3};
+\end{tikzpicture}
+\caption{수평 분할자 검출. 세 후보 유형(여백 띠 $\cdot$ 가시 규칙선 $\cdot$ 전폭 배너)과
+신뢰도가 상/중/하 major zone을 형성한다. 분할자로 잘못 잘린 다단 행은 재병합된다.}
+\label{fig:divider}
+\end{figure}}
+
+% ---------------------------------------------------------------- fig05
+\newcommand{\figColumn}{%
+\begin{figure}[t]\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \draw[gray!50] (0,0) rectangle (6,2.6);
+  \draw[teal!60!black, very thick, dashed] (2,0)--(2,2.6);
+  \draw[teal!60!black, very thick, dashed] (4,0)--(4,2.6);
+  \foreach \x in {0.2,1.0}{\draw[gray!40] (\x,0.4) rectangle (\x+0.7,2.2);}
+  \foreach \x in {2.2,3.0}{\draw[gray!40] (\x,0.4) rectangle (\x+0.7,2.2);}
+  \foreach \x in {4.2,5.0}{\draw[gray!40] (\x,0.4) rectangle (\x+0.7,2.2);}
+  \node at (1,2.9) {좌}; \node at (3,2.9) {중}; \node at (5,2.9) {우};
+  \draw[thrgood] (1,-0.3)--(3,-0.3); \draw[thrgood] (3,-0.3)--(5,-0.3);
+  \node[gray] at (3,-0.6) {중앙 간격/세로 분할자 기반 열 분할, 좌$\to$우 읽기};
+\end{tikzpicture}
+\caption{열 분할. 요소 중심 $x$의 큰 간격이 중앙선/열 경계가 되고, 세로 분할자와 패널
+경계가 좌/중/우 열을 만들어 좌 $\to$ 중 $\to$ 우로 읽는다.}
+\label{fig:column}
+\end{figure}}
+
+% ---------------------------------------------------------------- fig06
+\newcommand{\figNumberMerge}{%
+\begin{figure}[t]\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=5mm]
+  \node[thrbox] (n) {\large \textcircled{2}};
+  \node[thrbox, right=2mm of n] (t) {제목 텍스트};
+  \node at (1.0,-0.9) {(가) 분리된 입력};
+  \node[thraccent, right=14mm of t] (m) {\textcircled{2}\, 제목 텍스트};
+  \node at ([yshift=-9mm]m) {(나) 병합 (bbox 합집합)};
+  \draw[thrflow] (t)--(m);
+  \node[thrnote, right=12mm of m, align=left] (k)
+    {(다) 행 내 키 = (x, \textbf{번호})\\ 타이 해소: \textcircled{1}\textcircled{2}\textcircled{3}};
+\end{tikzpicture}
+\caption{번호 처리. 독립 원문자 번호와 가장 가까운 제목을 단일 블록으로 병합한다(bbox
+합집합). 행 내 정렬은 위치 $x$를 1차 키, 번호 값을 보조 키로 사용하여
+\textcircled{1}\textcircled{2}\textcircled{3} 논리 순서를 보장한다.}
+\label{fig:numbermerge}
+\end{figure}}
+
+% ---------------------------------------------------------------- fig07
+\newcommand{\figContainer}{%
+\begin{figure}[t]\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \draw[teal!60!black, very thick] (0,0) rectangle (4,2.6);
+  \node[teal!50!black] at (2,2.9) {큰 Picture/Region 컨테이너 (테두리)};
+  \draw[gray!40, dashed] (0.3,0.3) rectangle (1.1,0.9);
+  \draw[gray!40, dashed] (1.4,1.4) rectangle (2.0,2.0);
+  \node[gray] at (2.7,1.0) {비텍스트/경계 근처 조각 흡수};
+  \node[thrbox, right=8mm of current bounding box.east, align=left]
+    {의미 있는 텍스트 \& 명시적 표는\\ 흡수에서 \textbf{제외}};
+\end{tikzpicture}
+\caption{테두리/컨테이너 우선. 큰 컨테이너를 강한 경계로 보고 내부 비텍스트 조각과 경계
+근처 조각을 흡수하되, 의미 있는 텍스트와 명시적 표는 제외한다.}
+\label{fig:container}
+\end{figure}}
+
+% ---------------------------------------------------------------- fig08
+\newcommand{\figXycut}{%
+\begin{figure}[t]\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=4mm and 8mm,
+  st/.style={thrbox, font=\scriptsize}]
+  \node[st] (sp) {spanning\\block split};
+  \node[st, right=of sp] (cl) {clean split\\\scriptsize(bbox 미관통)};
+  \node[st, right=of cl] (rx) {relaxed center\\\scriptsize($\le 20\%$ 교차)};
+  \node[st, right=of rx] (ar) {clean/relaxed\\중재};
+  \node[st, right=of ar] (fb) {fallback\\열/행 정렬};
+  \draw[thrflow] (sp)--(cl); \draw[thrflow] (cl)--(rx);
+  \draw[thrflow] (rx)--(ar); \draw[thrflow] (ar)--(fb);
+\end{tikzpicture}
+\caption{XY-Cut++ 분할 의사결정 흐름: spanning $\to$ clean$(x,y)$ $\to$
+relaxed$(x,y)$ $\to$ clean/relaxed 중재 $\to$ fallback. relaxed split은 화살표가
+가로지르는 두 열을 분리한다.}
+\label{fig:xycut}
+\end{figure}}
+
+% ---------------------------------------------------------------- fig09
+\newcommand{\figInvariant}{%
+\begin{figure}[t]\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \begin{scope}
+    \node at (1.4,2.3) {(가) 위반};
+    \foreach \p/\x/\y in {1/0/1.6,2/2.4/1.6,3/0/0.4}{\node[thrbox] (a\p) at (\x,\y) {\p};}
+    \draw[thrbad] (a1)--(a2); \draw[thrbad] (a2)--(a3);
+  \end{scope}
+  \begin{scope}[xshift=5cm]
+    \node at (1.4,2.3) {(나) bubble-swap 보정 후};
+    \foreach \p/\x/\y in {1/0/1.6,2/2.4/1.6,3/2.4/0.4}{\node[thrbox] (b\p) at (\x,\y) {\p};}
+    \draw[thrgood] (b1)--(b2); \draw[thrgood] (b2)--(b3);
+  \end{scope}
+\end{tikzpicture}
+\caption{불변조건과 보정. (가) 우$\to$좌 / 하$\to$상 위반과 구역 재진입. (나) bubble-swap
+보정 후 단조 순서와 발생 진단(\texttt{pptx\_backward\_transition\_repaired} 등).}
+\label{fig:invariant}
+\end{figure}}
+
+% ---------------------------------------------------------------- fig10
+\newcommand{\figVllmGuard}{%
+\begin{figure}[t]\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=7mm]
+  \node[thraccent] (z) {결정론적\\zone 분할\\(고정)};
+  \node[thrbox, right=of z] (v) {VLM이 leaf\\순서 제안};
+  \node[diamond, draw, aspect=2, fill=yellow!10, right=of v, font=\scriptsize] (g) {가드};
+  \node[thrbox, above right=4mm and 8mm of g] (ok) {합법 $\Rightarrow$ 적용};
+  \node[thrbox, below right=4mm and 8mm of g] (no) {불법 $\Rightarrow$ 결정론적\\정렬로 복귀};
+  \draw[thrflow] (z)--(v); \draw[thrflow] (v)--(g);
+  \draw[thrgood] (g)--(ok); \draw[thrbad] (g)--(no);
+\end{tikzpicture}
+\caption{VLM 가드. 고정된 결정론적 zone 분할 안에서 VLM이 leaf 순서를 제안하고, 그 제안이
+zone 경계나 단조성을 위반하면 게이트가 차단하여 결정론적 정렬로 되돌린다.}
+\label{fig:vllmguard}
+\end{figure}}

@@ -1,0 +1,194 @@
+{
+  "n_pages": 10,
+  "n_pptx": 6,
+  "n_pdf": 4,
+  "n_clean": 7,
+  "n_degenerate": 3,
+  "n_elements": 70,
+  "table1_accuracy": {
+    "global_yx": {
+      "tau": {
+        "mean": 0.7676190476190476,
+        "ci_lo": 0.6647619047619048,
+        "ci_hi": 0.878095238095238
+      },
+      "pairwise": {
+        "mean": 0.8838095238095238,
+        "ci_lo": 0.8328333333333332,
+        "ci_hi": 0.9371666666666666
+      },
+      "dist": {
+        "mean": 0.1161904761904762,
+        "ci_lo": 0.06333333333333332,
+        "ci_hi": 0.17192857142857132
+      }
+    },
+    "xycut": {
+      "tau": {
+        "mean": 0.8847619047619046,
+        "ci_lo": 0.7580952380952382,
+        "ci_hi": 1.0
+      },
+      "pairwise": {
+        "mean": 0.9423809523809524,
+        "ci_lo": 0.8823809523809523,
+        "ci_hi": 1.0
+      },
+      "dist": {
+        "mean": 0.05761904761904761,
+        "ci_lo": 0.0,
+        "ci_hi": 0.11523809523809522
+      }
+    },
+    "thr": {
+      "tau": {
+        "mean": 0.980952380952381,
+        "ci_lo": 0.9428571428571428,
+        "ci_hi": 1.0
+      },
+      "pairwise": {
+        "mean": 0.9904761904761905,
+        "ci_lo": 0.9714285714285713,
+        "ci_hi": 1.0
+      },
+      "dist": {
+        "mean": 0.009523809523809523,
+        "ci_lo": 0.0,
+        "ci_hi": 0.02857142857142857
+      }
+    }
+  },
+  "tier_tau": {
+    "clean": {
+      "global_yx": {
+        "mean": 0.8326530612244898,
+        "ci_lo": 0.7183673469387755,
+        "ci_hi": 0.9428571428571428
+      },
+      "xycut": {
+        "mean": 1.0,
+        "ci_lo": 1.0,
+        "ci_hi": 1.0
+      },
+      "thr": {
+        "mean": 0.9727891156462585,
+        "ci_lo": 0.9183673469387754,
+        "ci_hi": 1.0
+      }
+    },
+    "degenerate": {
+      "global_yx": {
+        "mean": 0.6158730158730159,
+        "ci_lo": 0.4666666666666666,
+        "ci_hi": 0.7142857142857143
+      },
+      "xycut": {
+        "mean": 0.6158730158730159,
+        "ci_lo": 0.4666666666666666,
+        "ci_hi": 0.7142857142857143
+      },
+      "thr": {
+        "mean": 1.0,
+        "ci_lo": 1.0,
+        "ci_hi": 1.0
+      }
+    }
+  },
+  "table2_ablation_tau": {
+    "full": {
+      "mean": 1.0,
+      "ci_lo": 1.0,
+      "ci_hi": 1.0
+    },
+    "columns": {
+      "mean": 0.7158730158730159,
+      "ci_lo": 0.6301587301587301,
+      "ci_hi": 0.8380952380952382
+    },
+    "divider": {
+      "mean": 1.0,
+      "ci_lo": 1.0,
+      "ci_hi": 1.0
+    },
+    "repair": {
+      "mean": 1.0,
+      "ci_lo": 1.0,
+      "ci_hi": 1.0
+    },
+    "number_merge": {
+      "mean": 1.0,
+      "ci_lo": 1.0,
+      "ci_hi": 1.0
+    },
+    "container": {
+      "mean": 1.0,
+      "ci_lo": 1.0,
+      "ci_hi": 1.0
+    }
+  },
+  "table3_guard": {
+    "guard_blocked_illegal": true,
+    "guard_passed_legal": true,
+    "hallucinated_texts": 0,
+    "tau_raw_illegal_vllm": -1.0,
+    "tau_guarded_output": 1.0
+  },
+  "efficiency": {
+    "ms_per_page_mean": 1.235,
+    "ms_per_page_max": 2.299,
+    "repair_violation_diagnostics_total": 0,
+    "diag_counts": {}
+  },
+  "per_page_tau": {
+    "three_cards": {
+      "global_yx": 0.6,
+      "xycut": 1.0,
+      "thr": 1.0
+    },
+    "two_column": {
+      "global_yx": 0.714,
+      "xycut": 1.0,
+      "thr": 1.0
+    },
+    "horizontal_zones": {
+      "global_yx": 1.0,
+      "xycut": 1.0,
+      "thr": 1.0
+    },
+    "pdf_two_column": {
+      "global_yx": 0.714,
+      "xycut": 1.0,
+      "thr": 0.81
+    },
+    "pdf_single_column": {
+      "global_yx": 1.0,
+      "xycut": 1.0,
+      "thr": 1.0
+    },
+    "pdf_cover": {
+      "global_yx": 1.0,
+      "xycut": 1.0,
+      "thr": 1.0
+    },
+    "pdf_two_col_figure": {
+      "global_yx": 0.8,
+      "xycut": 1.0,
+      "thr": 1.0
+    },
+    "jagged_columns": {
+      "global_yx": 0.714,
+      "xycut": 0.714,
+      "thr": 1.0
+    },
+    "jagged_three_cards": {
+      "global_yx": 0.467,
+      "xycut": 0.467,
+      "thr": 1.0
+    },
+    "jagged_wide_two_col": {
+      "global_yx": 0.667,
+      "xycut": 0.667,
+      "thr": 1.0
+    }
+  }
+}
